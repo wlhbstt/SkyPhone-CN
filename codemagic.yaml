@@ -1,0 +1,66 @@
+# Manual build of the existing external-only unsigned SkyPhone CN package.
+# No signing credentials, publishing, or paid runner settings.
+workflows:
+  skyphone-external-unsigned:
+    name: SkyPhone CN external unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: '27.2'
+    scripts:
+      - name: Run upstream tests, build and validate unsigned IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          RUNNER_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/skyphone-ci.XXXXXX")"
+          export PATH="$HOME/.cargo/bin:$(brew --prefix)/bin:$PATH"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v xcodegen || brew install xcodegen
+          command -v rg || brew install ripgrep
+          command -v rustup || brew install rustup
+          if ! command -v rustup >/dev/null; then
+            export PATH="$(brew --prefix rustup)/bin:$PATH"
+          fi
+          swiftc -parse-as-library Examples/CellUseDemo/AudioHealth.swift Tests/TransportCheck.swift -o "$RUNNER_TEMP/test-transport"
+          "$RUNNER_TEMP/test-transport"
+          bash Scripts/test-audio.sh
+          bash Scripts/test-renderer.sh
+          bash Scripts/test-live.sh
+          swiftc -swift-version 6 -parse-as-library Examples/CellUseDemo/WeChatUtterance.swift Tests/UtteranceCheck.swift -o "$RUNNER_TEMP/check-utterance"
+          "$RUNNER_TEMP/check-utterance"
+          swiftc -swift-version 6 -parse-as-library Examples/CellUseDemo/WeChatRoute.swift Tests/WeChatRouteCheck.swift -o "$RUNNER_TEMP/check-route"
+          "$RUNNER_TEMP/check-route"
+          swiftc -swift-version 6 -parse-as-library Examples/CellUseDemo/WeChatVision.swift Tests/WeChatVisionCheck.swift -o "$RUNNER_TEMP/check-vision"
+          "$RUNNER_TEMP/check-vision"
+          cat > "$RUNNER_TEMP/SpeechTap.swift" <<'STUB'
+          final class SkydiveAudio {
+              func startSpeechTap() -> Bool { false }
+              func stopSpeechTap() {}
+              func readSpeechFrames(_ data: UnsafeMutablePointer<Int16>, capacity: Int) -> Int { 0 }
+          }
+          STUB
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 6 -target arm64-apple-ios27.0 "$RUNNER_TEMP/SpeechTap.swift" Examples/CellUseDemo/WeChat{Speech,Utterance,Route,Vision}.swift
+          swiftc -swift-version 6 -parse-as-library -D SKY_KEYBOARD_TEST Examples/KeyboardShared/KeyboardBridge.swift Examples/SharedBrand/SessionNote.swift Tests/KeyboardCheck.swift -o "$RUNNER_TEMP/test-keyboard"
+          "$RUNNER_TEMP/test-keyboard"
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 6 -application-extension -target arm64-apple-ios27.0 -D SKY_KEYBOARD_EXTENSION Examples/KeyboardShared/KeyboardBridge.swift Examples/SkyPhoneKeyboard/KeyboardViewController.swift
+          swiftc -parse-as-library Examples/CellUseDemo/SkydiveRenderer.swift Tests/HeartCheck.swift -o "$RUNNER_TEMP/test-heart"
+          "$RUNNER_TEMP/test-heart"
+          rustup toolchain install 1.95.0 --profile minimal
+          RUSTUP_TOOLCHAIN=1.95.0 bash Scripts/test-launch-worker.sh
+          bash Scripts/test-diagnostics.sh
+          python3 Scripts/test-public-release.py
+          python3 Scripts/test-skyphone.py
+          python3 Scripts/test-local-loop.py
+          python3 Scripts/prepare-external.py --output "$RUNNER_TEMP/SkyPhone-External" --build
+          python3 Scripts/verify-release.py --artifact "$RUNNER_TEMP/SkyPhone-External/SkyPhone-External-unsigned.ipa" --ci-run "https://codemagic.io/app/$CM_PROJECT_ID/build/$CM_BUILD_ID" --output "$RUNNER_TEMP/SkyPhone-External"
+          cd "$RUNNER_TEMP/SkyPhone-External"
+          test "$(stat -f %z SkyPhone-External-unsigned.ipa)" -lt 188743680
+          shasum -a 256 -c SHA256SUMS
+          mkdir -p "$CM_BUILD_DIR/codemagic-artifacts"
+          cp SkyPhone-External-unsigned.ipa build-info.json SHA256SUMS "$CM_BUILD_DIR/codemagic-artifacts/"
+    artifacts:
+      - codemagic-artifacts/SkyPhone-External-unsigned.ipa
+      - codemagic-artifacts/build-info.json
+      - codemagic-artifacts/SHA256SUMS
