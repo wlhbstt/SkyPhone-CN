@@ -48,6 +48,13 @@ workflows:
           swiftc -parse-as-library Examples/CellUseDemo/SkydiveRenderer.swift Tests/HeartCheck.swift -o "$RUNNER_TEMP/test-heart"
           "$RUNNER_TEMP/test-heart"
           rustup toolchain install 1.95.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.95.0
+          # Codemagic may expose Homebrew rustup without cargo/rustc proxies.
+          # Prepend rustup-managed pinned toolchain bin and verify it before the tests.
+          export PATH="$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)"):$PATH"
+          command -v cargo
+          cargo --version
+          rustc --version
           RUSTUP_TOOLCHAIN=1.95.0 bash Scripts/test-launch-worker.sh
           bash Scripts/test-diagnostics.sh
           python3 Scripts/test-public-release.py
